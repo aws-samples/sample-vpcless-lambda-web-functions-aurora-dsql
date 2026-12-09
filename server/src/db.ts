@@ -254,7 +254,6 @@ export interface TodoRow {
   list_id: string;
   title: string;
   completed: boolean;
-  version: number;
   updated_by_name: string;
   created_at: Date;
   updated_at: Date;

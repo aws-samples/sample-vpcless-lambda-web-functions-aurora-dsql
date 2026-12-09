@@ -11,7 +11,6 @@ CREATE TABLE IF NOT EXISTS todos (
   list_id     uuid           NOT NULL CONSTRAINT todos_list_id_fkey REFERENCES lists (id),
   title       varchar(200)   NOT NULL,
   completed   boolean        NOT NULL DEFAULT false,
-  version     integer        NOT NULL DEFAULT 1,
   updated_by  varchar(128)   NOT NULL REFERENCES users (id),
   -- Millisecond precision: the pagination cursor round-trips created_at through a JS Date.
   created_at  timestamptz(3) NOT NULL DEFAULT now(),

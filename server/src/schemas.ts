@@ -1,9 +1,6 @@
 import { z } from 'zod';
 import type { ListRow, ListSummaryRow, TodoRow } from './db';
 
-/** `version` is int4: a larger If-Match value would fail in SQL (500) instead of getting 428. */
-export const INT4_MAX = 2_147_483_647;
-
 export interface PublicConfig {
   region: string;
   userPoolId: string;
@@ -53,8 +50,6 @@ export interface Todo {
   listId: string;
   title: string;
   completed: boolean;
-  /** Also sent as the ETag, for example "3" */
-  version: number;
   /** Username of who changed it last */
   updatedBy: string;
   createdAt: string;
@@ -85,7 +80,6 @@ export function toTodo(row: TodoRow): Todo {
     listId: row.list_id,
     title: row.title,
     completed: row.completed,
-    version: row.version,
     updatedBy: row.updated_by_name,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),

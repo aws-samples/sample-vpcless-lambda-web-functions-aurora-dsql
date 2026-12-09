@@ -115,104 +115,51 @@ describe('authentication', () => {
   });
 });
 
-describe('optimistic locking (If-Match / ETag)', () => {
+describe('changing a TODO', () => {
   const body = JSON.stringify({ title: 'Buy oat milk', completed: false });
 
-  // parseIfMatch (server/src/app.ts) accepts only a single strong
-  // "<1..int4>"; anything else is 428 and never reaches the database.
-  it.each([
-    ['missing', undefined],
-    ['the wildcard *', '*'],
-    ['a weak ETag', 'W/"1"'],
-    ['several ETags', '"1", "2"'],
-    ['zero', '"0"'],
-    ['above the int4 max', '"2147483648"'],
-  ])('answers 428 when If-Match is %s, without touching the database', async (_label, ifMatch) => {
-    const { request, executed } = setup(() => []);
-    const headers: Record<string, string> = ifMatch === undefined ? {} : { 'If-Match': ifMatch };
-    const response = await request(TODO, { method: 'PATCH', body, headers });
-    expect(response.status).toBe(428);
-    expect(await response.json()).toMatchObject({ error: 'precondition_required' });
-    expect(executed).toHaveLength(0);
-  });
-
-  it('answers 428 without If-Match for DELETE', async () => {
-    const { request, executed } = setup(() => []);
-    expect((await request(TODO, { method: 'DELETE' })).status).toBe(428);
-    expect(executed).toHaveLength(0);
-  });
-
-  it('updates when the version matches and returns the new ETag', async () => {
-    // The fake returns a row only when the UPDATE carries the expected version,
-    // so this checks the If-Match behavior, not the compiled SQL string.
+  it('updates the TODO as the caller and returns it', async () => {
     const { request } = setup((q) =>
-      isUpdate(q) && q.parameters.includes(1) ? [todoRow({ title: 'Buy oat milk', version: 2 })] : [],
+      isUpdate(q) && q.parameters.includes('sub-alice') ? [todoRow({ title: 'Buy oat milk' })] : [],
     );
-    const response = await request(TODO, { method: 'PATCH', body, headers: { 'If-Match': '"1"' } });
+    const response = await request(TODO, { method: 'PATCH', body });
     expect(response.status).toBe(200);
-    expect(response.headers.get('ETag')).toBe('"2"');
-    expect(await response.json()).toMatchObject({ title: 'Buy oat milk', version: 2 });
-  });
-
-  it('answers 409 with the latest content when the version is stale, for PATCH and DELETE', async () => {
-    const latest = todoRow({ title: 'Buy soy milk', version: 3, updated_by_name: 'bob' });
-    const { request } = setup((q) => (isSelect(q) ? [latest] : []));
-    for (const init of [
-      { method: 'PATCH', body, headers: { 'If-Match': '"1"' } },
-      { method: 'DELETE', headers: { 'If-Match': '"1"' } },
-    ]) {
-      const response = await request(TODO, init);
-      expect(response.status).toBe(409);
-      expect(response.headers.get('ETag')).toBe('"3"');
-      expect(await response.json()).toMatchObject({
-        error: 'version_conflict',
-        current: { title: 'Buy soy milk', version: 3, updatedBy: 'bob' },
-      });
-    }
+    expect(await response.json()).toMatchObject({ title: 'Buy oat milk', updatedBy: 'alice' });
   });
 
   it('answers 404 when the row is gone', async () => {
     const { request } = setup(() => []);
-    const response = await request(TODO, { method: 'PATCH', body, headers: { 'If-Match': '"1"' } });
+    const response = await request(TODO, { method: 'PATCH', body });
     expect(response.status).toBe(404);
+    expect((await request(TODO, { method: 'DELETE' })).status).toBe(404);
   });
 
   it('answers 400 when the body changes nothing (neither title nor completed)', async () => {
     const { request, executed } = setup(() => []);
-    const response = await request(TODO, {
-      method: 'PATCH',
-      body: JSON.stringify({}),
-      headers: { 'If-Match': '"1"' },
-    });
+    const response = await request(TODO, { method: 'PATCH', body: JSON.stringify({}) });
     expect(response.status).toBe(400);
     expect(executed).toHaveLength(0);
   });
 
-  it('deletes when the version matches', async () => {
-    const { request } = setup((q) => (q.sql.startsWith('DELETE') && q.parameters.includes(1) ? [{ id: ID }] : []));
-    const response = await request(TODO, { method: 'DELETE', headers: { 'If-Match': '"1"' } });
+  it('deletes the TODO', async () => {
+    const { request } = setup((q) => (q.sql.startsWith('DELETE') && q.parameters.includes(ID) ? [{ id: ID }] : []));
+    const response = await request(TODO, { method: 'DELETE' });
     expect(response.status).toBe(204);
   });
 });
 
 describe('OCC through the API', () => {
-  it('answers 409 when two people save the same version: the retried UPDATE matches no row', async () => {
+  it('re-runs the UPDATE after an OCC conflict and saves the change', async () => {
     let updates = 0;
-    const current = todoRow({ completed: true, version: 2, updated_by_name: 'bob' });
     const { request } = setup((q) => {
-      if (isUpdate(q)) {
-        if (++updates === 1) throw conflict();
-        return []; // the retry hits version 2, not 1
-      }
-      return isSelect(q) ? [current] : [];
+      if (!isUpdate(q)) return [];
+      if (++updates === 1) throw conflict();
+      return [todoRow({ completed: true })];
     });
-    const response = await request(TODO, {
-      method: 'PATCH',
-      body: JSON.stringify({ completed: true }),
-      headers: { 'If-Match': '"1"' },
-    });
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: 'version_conflict', current: { version: 2 } });
+    const response = await request(TODO, { method: 'PATCH', body: JSON.stringify({ completed: true }) });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ completed: true });
+    expect(updates).toBe(2);
   });
 
   it('answers 409 when the retries do not settle', async () => {
@@ -223,7 +170,6 @@ describe('OCC through the API', () => {
     const response = await request(TODO, {
       method: 'PATCH',
       body: JSON.stringify({ completed: true }),
-      headers: { 'If-Match': '"1"' },
     });
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: 'conflict' });
@@ -237,7 +183,6 @@ describe('OCC through the API', () => {
     const response = await request(TODO, {
       method: 'PATCH',
       body: JSON.stringify({ completed: true }),
-      headers: { 'If-Match': '"1"' },
     });
     expect(response.status).toBe(503);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -278,7 +223,6 @@ describe('todos', () => {
     });
     const response = await request(TODOS, { method: 'POST', body: JSON.stringify({ title: '  Walk the dog ' }) });
     expect(response.status).toBe(201);
-    expect(response.headers.get('ETag')).toBe('"1"');
     expect(await response.json()).toMatchObject({ listId: LIST_ID, title: 'Walk the dog', updatedBy: 'alice' });
     // The users upsert runs first, so the foreign key on updated_by holds.
     expect(isUserUpsert(executed[0]!)).toBe(true);

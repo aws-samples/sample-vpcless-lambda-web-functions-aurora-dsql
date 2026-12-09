@@ -121,7 +121,6 @@ export function todoRow(overrides: Partial<TodoRow> = {}): TodoRow {
     list_id: LIST_ID,
     title: 'Buy milk',
     completed: false,
-    version: 1,
     updated_by_name: 'alice',
     created_at: new Date('2026-11-13T00:00:00.000Z'),
     updated_at: new Date('2026-11-13T00:00:00.000Z'),

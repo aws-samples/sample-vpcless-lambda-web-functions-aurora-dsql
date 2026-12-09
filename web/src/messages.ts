@@ -36,7 +36,6 @@ const en = {
   toggleDone: (title: string, completed: boolean) =>
     completed ? `Mark "${title}" as not done` : `Mark "${title}" as done`,
   updatedBy: (user: string) => `Updated by ${user}`,
-  conflict: 'Someone else changed this TODO. Check the latest version shown and try again.',
   goneByOthers: 'Someone else deleted this TODO.',
   contended: 'Too many people changed this at the same time. Try again.',
   outcomeUnknown: 'Could not confirm whether the change was saved. Refresh to check before trying again.',
@@ -81,7 +80,6 @@ const ja: typeof en = {
   toggleDone: (title: string, completed: boolean) =>
     completed ? `「${title}」を未完了に戻す` : `「${title}」を完了にする`,
   updatedBy: (user: string) => `更新: ${user}`,
-  conflict: '他の人がこの TODO を更新しました。表示中の最新の内容を確認して、もう一度操作してください。',
   goneByOthers: '他の人がこの TODO を削除しました。',
   contended: '同時に更新が重なったため処理を完了できませんでした。もう一度お試しください。',
   outcomeUnknown: '保存されたか確認できませんでした。再読み込みして確かめてから操作してください。',

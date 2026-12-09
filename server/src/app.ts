@@ -18,10 +18,8 @@ import { decodeCursor, encodeCursor, type ListRepository, type TodoRepository, t
 import {
   CreateTodoSchema,
   IdParamSchema,
-  INT4_MAX,
   ListBodySchema,
   ListIdParamSchema,
-  type Todo,
   TodoIdParamSchema,
   toList,
   toListSummary,
@@ -42,13 +40,10 @@ export const DEFAULT_PAGE_SIZE = 50;
 /** Largest page of TODOs; also caps how many lists GET /api/lists returns. */
 const MAX_PAGE_SIZE = 100;
 
-const validate = <Target extends 'json' | 'param' | 'query' | 'header', T extends z.ZodType>(target: Target, schema: T) =>
+const validate = <Target extends 'json' | 'param' | 'query', T extends z.ZodType>(target: Target, schema: T) =>
   zValidator(target, schema, (result, c) => {
     if (!result.success) return badRequest(c, z.prettifyError(result.error));
   });
-
-// Optional so that a missing header reaches parseIfMatch and gets 428, not the validator's 400.
-const ifMatchHeader = validate('header', z.object({ 'if-match': z.string().optional() }));
 
 const PageQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
@@ -136,38 +131,29 @@ export function createApp(options: AppOptions): Hono<Env> {
       await users.upsert(caller);
       const row = await todos.create(listId, title, caller);
       if (!row) return notFound(c);
-      const todo = toTodo(row);
-      return c.json(todo, 201, { ETag: etagOf(todo.version) });
+      return c.json(toTodo(row), 201);
     },
   );
 
   app.patch(
     '/api/lists/:listId/todos/:id',
     validate('param', TodoIdParamSchema),
-    ifMatchHeader,
     jsonOnly,
     validate('json', UpdateTodoSchema),
     async (c) => {
-      const expected = parseIfMatch(c.req.valid('header')['if-match']);
-      if (expected === undefined) return preconditionRequired(c);
       const { listId, id } = c.req.valid('param');
       const caller = c.get('caller');
       await users.upsert(caller);
-      const result = await todos.update(listId, id, expected, c.req.valid('json'), caller);
-      if (result.kind === 'not-found') return notFound(c);
-      if (result.kind === 'conflict') return versionConflict(c, toTodo(result.current));
-      const todo = toTodo(result.row);
-      return c.json(todo, 200, { ETag: etagOf(todo.version) });
+      const row = await todos.update(listId, id, c.req.valid('json'), caller);
+      if (!row) return notFound(c);
+      return c.json(toTodo(row), 200);
     },
   );
 
-  app.delete('/api/lists/:listId/todos/:id', validate('param', TodoIdParamSchema), ifMatchHeader, async (c) => {
-    const expected = parseIfMatch(c.req.valid('header')['if-match']);
-    if (expected === undefined) return preconditionRequired(c);
+  app.delete('/api/lists/:listId/todos/:id', validate('param', TodoIdParamSchema), async (c) => {
     const { listId, id } = c.req.valid('param');
-    const result = await todos.delete(listId, id, expected);
+    const result = await todos.delete(listId, id);
     if (result.kind === 'not-found') return notFound(c);
-    if (result.kind === 'conflict') return versionConflict(c, toTodo(result.current));
     return c.body(null, 204);
   });
 
@@ -189,21 +175,6 @@ export function badRequest(c: Context, message: string) {
 
 export function notFound(c: Context) {
   return c.json({ error: 'not_found', message: 'Not found.' }, 404);
-}
-
-export function preconditionRequired(c: Context) {
-  return c.json(
-    { error: 'precondition_required', message: 'Send If-Match with the TODO version in quotes, for example "3".' },
-    428,
-  );
-}
-
-export function versionConflict(c: Context, current: Todo) {
-  return c.json(
-    { error: 'version_conflict', message: 'The version does not match. `current` is the latest.', current },
-    409,
-    { ETag: etagOf(current.version) },
-  );
 }
 
 export function respondToError(error: Error, c: Context): Response {
@@ -228,17 +199,4 @@ export function respondToError(error: Error, c: Context): Response {
   if (error instanceof HTTPException) return error.getResponse();
   log('error', 'unhandled error', { error: String(error), stack: error.stack });
   return c.json({ error: 'internal_error', message: 'Something went wrong.' }, 500);
-}
-
-export function etagOf(version: number): string {
-  return `"${version}"`;
-}
-
-/** Accepts only one strong ETag this API issued; `*` ("any version") would bypass the version check. */
-export function parseIfMatch(header: string | undefined): number | undefined {
-  if (header === undefined) return undefined;
-  const match = /^"([1-9][0-9]{0,9})"$/.exec(header.trim());
-  if (!match) return undefined;
-  const version = Number(match[1]);
-  return version <= INT4_MAX ? version : undefined;
 }

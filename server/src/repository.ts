@@ -88,8 +88,6 @@ export interface PageAfter {
   id: string;
 }
 
-type Miss = { kind: 'conflict'; current: TodoRow } | { kind: 'not-found' };
-
 type WrittenTodo = Omit<TodoRow, 'updated_by_name'>;
 
 export class TodoRepository {
@@ -101,7 +99,7 @@ export class TodoRepository {
         ? // `created_at >=` looks redundant but is the Index Cond: Aurora DSQL uses the row-value comparison only as a
           // Filter, so without it every page reads the index from its first entry.
           await sql<TodoRow>`
-            SELECT t.id, t.list_id, t.title, t.completed, t.version, t.created_at, t.updated_at,
+            SELECT t.id, t.list_id, t.title, t.completed, t.created_at, t.updated_at,
                    u.display_name AS updated_by_name
             FROM todos AS t
             JOIN users AS u ON u.id = t.updated_by
@@ -111,7 +109,7 @@ export class TodoRepository {
             LIMIT ${limit}
           `.execute(k)
         : await sql<TodoRow>`
-            SELECT t.id, t.list_id, t.title, t.completed, t.version, t.created_at, t.updated_at,
+            SELECT t.id, t.list_id, t.title, t.completed, t.created_at, t.updated_at,
                    u.display_name AS updated_by_name
             FROM todos AS t
             JOIN users AS u ON u.id = t.updated_by
@@ -126,7 +124,7 @@ export class TodoRepository {
   get(listId: string, id: string): Promise<TodoRow | undefined> {
     return this.db.statement('idempotent', async (k) => {
       const { rows } = await sql<TodoRow>`
-        SELECT t.id, t.list_id, t.title, t.completed, t.version, t.created_at, t.updated_at,
+        SELECT t.id, t.list_id, t.title, t.completed, t.created_at, t.updated_at,
                u.display_name AS updated_by_name
         FROM todos AS t
         JOIN users AS u ON u.id = t.updated_by
@@ -142,7 +140,7 @@ export class TodoRepository {
       const { rows } = await this.db.statement('not-idempotent', (k) =>
         sql<WrittenTodo>`
           INSERT INTO todos (list_id, title, updated_by) VALUES (${listId}, ${title}, ${caller.sub})
-          RETURNING id, list_id, title, completed, version, created_at, updated_at
+          RETURNING id, list_id, title, completed, created_at, updated_at
         `.execute(k),
       );
       return { ...firstRow(rows), updated_by_name: caller.username };
@@ -152,45 +150,34 @@ export class TodoRepository {
     }
   }
 
+  /** The last write wins: two people changing the same TODO one after the other keep the second change. */
   async update(
     listId: string,
     id: string,
-    expectedVersion: number,
     changes: { title?: string; completed?: boolean },
     caller: Caller,
-  ): Promise<{ kind: 'changed'; row: TodoRow } | Miss> {
+  ): Promise<TodoRow | undefined> {
     // A field left out of the request is NULL here, and COALESCE keeps the stored value.
     const { rows } = await this.db.statement('not-idempotent', (k) =>
       sql<WrittenTodo>`
         UPDATE todos
         SET title = COALESCE(${changes.title ?? null}, title),
             completed = COALESCE(${changes.completed ?? null}, completed),
-            version = version + 1,
             updated_by = ${caller.sub},
             updated_at = now()
-        WHERE list_id = ${listId} AND id = ${id} AND version = ${expectedVersion}
-        RETURNING id, list_id, title, completed, version, created_at, updated_at
+        WHERE list_id = ${listId} AND id = ${id}
+        RETURNING id, list_id, title, completed, created_at, updated_at
       `.execute(k),
     );
     const row = rows[0];
-    if (row) return { kind: 'changed', row: { ...row, updated_by_name: caller.username } };
-    return this.explainMiss(listId, id);
+    return row && { ...row, updated_by_name: caller.username };
   }
 
-  async delete(listId: string, id: string, expectedVersion: number): Promise<{ kind: 'deleted' } | Miss> {
+  async delete(listId: string, id: string): Promise<{ kind: 'deleted' | 'not-found' }> {
     const { rows } = await this.db.statement('not-idempotent', (k) =>
-      sql<{ id: string }>`
-        DELETE FROM todos WHERE list_id = ${listId} AND id = ${id} AND version = ${expectedVersion}
-        RETURNING id
-      `.execute(k),
+      sql<{ id: string }>`DELETE FROM todos WHERE list_id = ${listId} AND id = ${id} RETURNING id`.execute(k),
     );
-    if (rows.length > 0) return { kind: 'deleted' };
-    return this.explainMiss(listId, id);
-  }
-
-  private async explainMiss(listId: string, id: string): Promise<Miss> {
-    const current = await this.get(listId, id);
-    return current ? { kind: 'conflict', current } : { kind: 'not-found' };
+    return { kind: rows.length > 0 ? 'deleted' : 'not-found' };
   }
 }
 

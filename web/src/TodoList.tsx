@@ -21,7 +21,6 @@ export function TodoList({ api, list, onUnauthorized, onBack, onListGone }: Prop
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const { notices, setNotices, message, setMessage, reportFailure, run } = useRowChange<Todo>({
-    conflictText: t.conflict,
     goneText: t.goneByOthers,
     replaceItem: (todo) => setItems((all) => all.map((item) => (item.id === todo.id ? todo : item))),
     removeItem: (id) => setItems((all) => all.filter((item) => item.id !== id)),
