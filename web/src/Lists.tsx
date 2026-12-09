@@ -125,8 +125,8 @@ function ListItem({ list, notice, onOpen, onDelete }: ItemProps) {
               {list.name}
             </Text>
             <Text size="sm" c="dimmed">
-              <span className="app-nowrap">{t.listCounts(list.openCount, list.totalCount)}</span> ·{' '}
-              <span className="app-nowrap">{t.createdBy(list.createdBy)}</span>
+              <span className="app-nowrap">{t.listCounts(list.open_count, list.total_count)}</span> ·{' '}
+              <span className="app-nowrap">{t.createdBy(list.created_by_name)}</span>
             </Text>
           </UnstyledButton>
           <RowButtons deleteLabel={t.deleteItem(list.name)} disabled={busy} onDelete={() => setConfirming(true)} />

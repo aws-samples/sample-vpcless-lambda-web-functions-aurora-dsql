@@ -34,7 +34,7 @@ export function TodoList({ api, list, onUnauthorized, onBack, onListGone }: Prop
     try {
       const page = await api.list(list.id);
       setItems(page.items);
-      setNextCursor(page.nextCursor);
+      setNextCursor(page.next_cursor);
       setNotices({});
       setLoadFailed(false);
     } catch (error) {
@@ -55,7 +55,7 @@ export function TodoList({ api, list, onUnauthorized, onBack, onListGone }: Prop
     try {
       const page = await api.list(list.id, nextCursor);
       setItems((all) => [...all, ...page.items]);
-      setNextCursor(page.nextCursor);
+      setNextCursor(page.next_cursor);
     } catch (error) {
       reportFailure(error, t.failed);
     } finally {
@@ -181,7 +181,7 @@ function TodoItem({ todo, notice, onToggle, onSave, onDelete }: ItemProps) {
                   {todo.title}
                 </Text>
               }
-              description={t.updatedBy(todo.updatedBy)}
+              description={t.updatedBy(todo.updated_by_name)}
               aria-label={t.toggleDone(todo.title, todo.completed)}
               classNames={{ root: 'app-row-main' }}
               styles={{

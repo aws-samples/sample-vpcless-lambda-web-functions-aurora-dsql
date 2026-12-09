@@ -240,10 +240,11 @@ export function guardConnect(dialect: Dialect): Dialect {
 
 export const APP_ROLE = 'todo_app';
 
+// The API returns these rows as they are (c.json turns a Date into an ISO string), so a column added to a SELECT
+// reaches the client: select only what the client may see.
 export interface ListRow {
   id: string;
   name: string;
-  created_by: string;
   created_at: Date;
 }
 

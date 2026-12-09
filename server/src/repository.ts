@@ -15,7 +15,7 @@ export class ListRepository {
     return this.db.statement('idempotent', async (k) => {
       // count is bigint, which pg returns as a string; ::int comes back as a number.
       const { rows } = await sql<ListSummaryRow>`
-        SELECT l.id, l.name, l.created_by, l.created_at, u.display_name AS created_by_name,
+        SELECT l.id, l.name, l.created_at, u.display_name AS created_by_name,
                c.total_count, c.open_count
         FROM (SELECT id, name, created_by, created_at FROM lists ORDER BY created_at, id LIMIT ${limit}) AS l
         JOIN users AS u ON u.id = l.created_by
@@ -34,7 +34,7 @@ export class ListRepository {
   get(id: string): Promise<ListRow | undefined> {
     return this.db.statement('idempotent', async (k) => {
       const { rows } = await sql<ListRow>`
-        SELECT id, name, created_by, created_at FROM lists WHERE id = ${id}
+        SELECT id, name, created_at FROM lists WHERE id = ${id}
       `.execute(k);
       return rows[0];
     });
@@ -44,7 +44,7 @@ export class ListRepository {
     return this.db.statement('not-idempotent', async (k) => {
       const { rows } = await sql<ListRow>`
         INSERT INTO lists (name, created_by) VALUES (${name}, ${caller.sub})
-        RETURNING id, name, created_by, created_at
+        RETURNING id, name, created_at
       `.execute(k);
       return firstRow(rows);
     });

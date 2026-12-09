@@ -13,8 +13,8 @@ import { cssVariablesResolver, theme } from './theme';
 function oidcSettings(config: PublicConfig): UserManagerSettings {
   const appUrl = `${window.location.origin}/`;
   return {
-    authority: `https://cognito-idp.${config.region}.amazonaws.com/${config.userPoolId}`,
-    client_id: config.clientId,
+    authority: `https://cognito-idp.${config.region}.amazonaws.com/${config.user_pool_id}`,
+    client_id: config.client_id,
     redirect_uri: appUrl,
     response_type: 'code',
     scope: 'openid',

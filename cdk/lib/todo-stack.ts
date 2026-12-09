@@ -302,9 +302,10 @@ export class TodoStack extends cdk.Stack {
     new ssm.StringParameter(this, 'AuthConfig', {
       parameterName: authConfigParameterName,
       description: 'Cognito settings read by the Web Function (public values, not secrets)',
+      // The keys are read by StoredAuthConfigSchema in server/src/middleware.ts and passed to the SPA as they are.
       stringValue: this.toJsonString({
-        userPoolId: userPool.userPoolId,
-        clientId: client.userPoolClientId,
+        user_pool_id: userPool.userPoolId,
+        client_id: client.userPoolClientId,
         domain: domain.baseUrl(),
       }),
     });

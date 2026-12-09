@@ -27,8 +27,8 @@ afterAll(() => rmSync(staticRoot, { recursive: true, force: true }));
 const auth: AuthSettings = {
   publicConfig: async () => ({
     region: 'us-east-1',
-    userPoolId: 'us-east-1_example',
-    clientId: 'exampleclientid',
+    user_pool_id: 'us-east-1_example',
+    client_id: 'exampleclientid',
     domain: 'https://example.auth.us-east-1.amazoncognito.com',
   }),
   verifier: async () => ({
@@ -93,7 +93,7 @@ describe('authentication', () => {
     const { request } = setup(() => []);
     const response = await request('/api/config', {}, null);
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ clientId: 'exampleclientid' });
+    expect(await response.json()).toMatchObject({ client_id: 'exampleclientid' });
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 
@@ -124,7 +124,7 @@ describe('changing a TODO', () => {
     );
     const response = await request(TODO, { method: 'PATCH', body });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ title: 'Buy oat milk', updatedBy: 'alice' });
+    expect(await response.json()).toMatchObject({ title: 'Buy oat milk', updated_by_name: 'alice' });
   });
 
   it('answers 404 when the row is gone', async () => {
@@ -223,7 +223,7 @@ describe('todos', () => {
     });
     const response = await request(TODOS, { method: 'POST', body: JSON.stringify({ title: '  Walk the dog ' }) });
     expect(response.status).toBe(201);
-    expect(await response.json()).toMatchObject({ listId: LIST_ID, title: 'Walk the dog', updatedBy: 'alice' });
+    expect(await response.json()).toMatchObject({ list_id: LIST_ID, title: 'Walk the dog', updated_by_name: 'alice' });
     // The users upsert runs first, so the foreign key on updated_by holds.
     expect(isUserUpsert(executed[0]!)).toBe(true);
   });
@@ -247,10 +247,15 @@ describe('todos', () => {
     expect(response.status).toBe(500);
   });
 
-  it('lists TODOs with the name of who changed each, and 404 for a missing list', async () => {
-    const { request } = setup((q) => (q.sql.includes('FROM todos ') ? [todoRow({ updated_by_name: 'bob' })] : []));
-    const page = (await (await request(TODOS)).json()) as { items: Array<{ updatedBy: string }> };
-    expect(page.items[0]?.updatedBy).toBe('bob');
+  it('lists TODOs as the rows, with the dates as ISO strings, and 404 for a missing list', async () => {
+    const createdAt = new Date('2026-11-13T01:02:03.456Z');
+    const updatedAt = new Date('2026-11-14T05:06:07.008Z');
+    const row = todoRow({ updated_by_name: 'bob', created_at: createdAt, updated_at: updatedAt });
+    const { request } = setup((q) => (q.sql.includes('FROM todos ') ? [row] : []));
+    expect(await (await request(TODOS)).json()).toEqual({
+      items: [{ ...row, created_at: createdAt.toISOString(), updated_at: updatedAt.toISOString() }],
+      next_cursor: null,
+    });
 
     const missing = setup(() => []); // no TODOs and no list
     expect((await missing.request(TODOS)).status).toBe(404);
@@ -264,23 +269,23 @@ describe('todos', () => {
       }),
     );
     // Count list calls instead of reading the compiled SQL: the first returns
-    // the first slice (+1 extra row, so nextCursor is set), the second the rest.
+    // the first slice (+1 extra row, so next_cursor is set), the second the rest.
     let listCalls = 0;
     const { request, executed } = setup((q) => {
       if (!isSelect(q)) return [];
       return ++listCalls === 1 ? rows : rows.slice(DEFAULT_PAGE_SIZE);
     });
 
-    const first = (await (await request(TODOS)).json()) as { items: unknown[]; nextCursor: string | null };
-    expect(first.items).toHaveLength(DEFAULT_PAGE_SIZE); // the extra row only sets nextCursor
-    expect(first.nextCursor).not.toBeNull();
+    const first = (await (await request(TODOS)).json()) as { items: unknown[]; next_cursor: string | null };
+    expect(first.items).toHaveLength(DEFAULT_PAGE_SIZE); // the extra row only sets next_cursor
+    expect(first.next_cursor).not.toBeNull();
 
-    const second = (await (await request(`${TODOS}?cursor=${first.nextCursor}`)).json()) as {
+    const second = (await (await request(`${TODOS}?cursor=${first.next_cursor}`)).json()) as {
       items: unknown[];
-      nextCursor: string | null;
+      next_cursor: string | null;
     };
     expect(second.items).toHaveLength(1);
-    expect(second.nextCursor).toBeNull();
+    expect(second.next_cursor).toBeNull();
     // The second query starts after the last row of page 1.
     expect(executed.filter(isSelect)[1]?.parameters).toContain(rows[DEFAULT_PAGE_SIZE - 1]!.id);
   });
@@ -313,7 +318,16 @@ describe('lists', () => {
     const response = await request('/api/lists');
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      items: [{ id: LIST_ID, name: 'Groceries', createdBy: 'alice', openCount: 2, totalCount: 5 }],
+      items: [
+        {
+          id: LIST_ID,
+          name: 'Groceries',
+          created_at: '2026-11-13T00:00:00.000Z',
+          created_by_name: 'alice',
+          open_count: 2,
+          total_count: 5,
+        },
+      ],
     });
     expect(executed).toHaveLength(1);
   });
@@ -328,7 +342,7 @@ describe('lists', () => {
       body: JSON.stringify({ name: ' Errands ', sub: 'sub-mallory', username: 'mallory' }),
     });
     expect(response.status).toBe(201);
-    expect(await response.json()).toMatchObject({ name: 'Errands', createdBy: 'alice', openCount: 0, totalCount: 0 });
+    expect(await response.json()).toMatchObject({ name: 'Errands', created_by_name: 'alice', open_count: 0, total_count: 0 });
     const [upsert, insert] = executed;
     expect(upsert?.parameters).toContain('sub-alice');
     expect(upsert?.parameters).not.toContain('sub-mallory');

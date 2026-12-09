@@ -58,7 +58,7 @@ export function App({ config }: { config: PublicConfig }) {
     }
     await auth.removeUser();
     const url = new URL('/logout', config.domain);
-    url.searchParams.set('client_id', config.clientId);
+    url.searchParams.set('client_id', config.client_id);
     url.searchParams.set('logout_uri', `${window.location.origin}/`);
     window.location.assign(url.toString());
   };

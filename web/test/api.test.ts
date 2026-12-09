@@ -3,12 +3,12 @@ import { createApi, failureKind, type Todo } from '../src/api';
 
 const todo: Todo = {
   id: '3f8a2c1e-5b7d-4e9f-8a6b-1c2d3e4f5a6b',
-  listId: '7d1e9b2a-4c3f-4a8e-9b6d-2e5f1a0c3b4d',
+  list_id: '7d1e9b2a-4c3f-4a8e-9b6d-2e5f1a0c3b4d',
   title: 'Buy milk',
   completed: false,
-  updatedBy: 'alice',
-  createdAt: '2026-11-13T00:00:00.000Z',
-  updatedAt: '2026-11-13T00:00:00.000Z',
+  updated_by_name: 'alice',
+  created_at: '2026-11-13T00:00:00.000Z',
+  updated_at: '2026-11-13T00:00:00.000Z',
 };
 
 afterEach(() => vi.unstubAllGlobals());
@@ -42,7 +42,7 @@ describe('access token', () => {
 describe('TODO changes', () => {
   it('sends PATCH and DELETE of a TODO under its list', async () => {
     const api = createApi(() => 'token');
-    const todoUrl = `/api/lists/${todo.listId}/todos/${todo.id}`;
+    const todoUrl = `/api/lists/${todo.list_id}/todos/${todo.id}`;
 
     const cases: Array<[string, string, () => Promise<unknown>, number]> = [
       ['PATCH', todoUrl, () => api.update(todo, { completed: true }), 200],
