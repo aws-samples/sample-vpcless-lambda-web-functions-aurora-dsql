@@ -1,4 +1,4 @@
-import { z } from '@hono/zod-openapi';
+import { z } from 'zod';
 import { sql } from 'kysely';
 import type { Caller } from './middleware';
 import { ConflictError, type Database, isForeignKeyViolation, type ListRow, type ListSummaryRow, type TodoRow } from './db';

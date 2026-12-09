@@ -1,63 +1,71 @@
-import { z } from '@hono/zod-openapi';
+import { z } from 'zod';
 import type { ListRow, ListSummaryRow, TodoRow } from './db';
 
 /** `version` is int4: a larger If-Match value would fail in SQL (500) instead of getting 428. */
 export const INT4_MAX = 2_147_483_647;
 
-export const Version = z.number().int().min(1).max(INT4_MAX).openapi({ description: 'Also sent as the ETag, for example "3"' });
+export interface PublicConfig {
+  region: string;
+  userPoolId: string;
+  clientId: string;
+  /** Base URL of the Cognito managed login, for example https://<prefix>.auth.<region>.amazoncognito.com */
+  domain: string;
+}
 
-export const ErrorSchema = z
-  .object({
-    error: z.string().openapi({ example: 'precondition_required' }),
-    message: z.string(),
-  })
-  .openapi('Error');
+export const IdParamSchema = z.object({ id: z.uuid() });
 
-export const PublicConfigSchema = z
-  .object({
-    region: z.string(),
-    userPoolId: z.string(),
-    clientId: z.string(),
-    domain: z.url().openapi({ description: 'Base URL of the Cognito managed login, for example https://<prefix>.auth.<region>.amazoncognito.com' }),
-  })
-  .openapi('PublicConfig');
+export const ListIdParamSchema = z.object({ listId: z.uuid() });
 
-export type PublicConfig = z.infer<typeof PublicConfigSchema>;
+export const TodoIdParamSchema = ListIdParamSchema.extend(IdParamSchema.shape);
 
-export const IdParamSchema = z.object({
-  id: z.uuid().openapi({ param: { name: 'id', in: 'path' } }),
-});
+export const ListBodySchema = z.object({ name: z.string().trim().min(1).max(100) });
 
-const ListName = z
-  .string()
-  .trim()
-  .min(1)
-  .max(100)
-  .openapi({ example: 'Groceries', description: '1-100 characters, not only spaces' });
+const Title = z.string().trim().min(1).max(200);
 
-const ListSchema = z
-  .object({
-    id: z.uuid(),
-    name: z.string(),
-    createdAt: z.iso.datetime(),
-  })
-  .openapi('List');
+export const CreateTodoSchema = z.object({ title: Title });
 
-export type List = z.infer<typeof ListSchema>;
+export const UpdateTodoSchema = z
+  .object({ title: Title.optional(), completed: z.boolean().optional() })
+  .refine((body) => body.title !== undefined || body.completed !== undefined, {
+    message: 'Send at least one of title or completed.',
+  });
 
-export const ListSummarySchema = ListSchema.extend({
-  createdBy: z.string().openapi({ description: 'Username of who created the list' }),
-  openCount: z.number().int().openapi({ description: 'TODOs not completed yet' }),
-  totalCount: z.number().int(),
-}).openapi('ListSummary');
+export interface List {
+  id: string;
+  name: string;
+  createdAt: string;
+}
 
-export type ListSummary = z.infer<typeof ListSummarySchema>;
+export interface ListSummary extends List {
+  /** Username of who created the list */
+  createdBy: string;
+  /** TODOs not completed yet */
+  openCount: number;
+  totalCount: number;
+}
 
-export const ListSummariesSchema = z.object({ items: z.array(ListSummarySchema) }).openapi('ListSummaries');
+export interface ListSummaries {
+  items: ListSummary[];
+}
 
-export type ListSummaries = z.infer<typeof ListSummariesSchema>;
+export interface Todo {
+  id: string;
+  listId: string;
+  title: string;
+  completed: boolean;
+  /** Also sent as the ETag, for example "3" */
+  version: number;
+  /** Username of who changed it last */
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
-export const ListBodySchema = z.object({ name: ListName }).openapi('ListBody');
+export interface TodoPage {
+  items: Todo[];
+  /** Pass as `cursor` to get the next page; null on the last page */
+  nextCursor: string | null;
+}
 
 export function toList(row: ListRow): List {
   return {
@@ -70,54 +78,6 @@ export function toList(row: ListRow): List {
 export function toListSummary(row: ListSummaryRow): ListSummary {
   return { ...toList(row), createdBy: row.created_by_name, openCount: row.open_count, totalCount: row.total_count };
 }
-
-const Title = z
-  .string()
-  .trim()
-  .min(1)
-  .max(200)
-  .openapi({ example: 'Buy milk', description: '1-200 characters, not only spaces' });
-
-export const TodoSchema = z
-  .object({
-    id: z.uuid(),
-    listId: z.uuid(),
-    title: z.string(),
-    completed: z.boolean(),
-    version: Version,
-    updatedBy: z.string().openapi({ description: 'Username of who changed it last' }),
-    createdAt: z.iso.datetime(),
-    updatedAt: z.iso.datetime(),
-  })
-  .openapi('Todo');
-
-export type Todo = z.infer<typeof TodoSchema>;
-
-export const TodoPageSchema = z
-  .object({
-    items: z.array(TodoSchema),
-    nextCursor: z.string().nullable().openapi({ description: 'Pass as `cursor` to get the next page; null on the last page' }),
-  })
-  .openapi('TodoPage');
-
-export type TodoPage = z.infer<typeof TodoPageSchema>;
-
-export const CreateTodoSchema = z.object({ title: Title }).openapi('CreateTodo');
-
-export const UpdateTodoSchema = z
-  .object({ title: Title.optional(), completed: z.boolean().optional() })
-  .refine((body) => body.title !== undefined || body.completed !== undefined, {
-    message: 'Send at least one of title or completed.',
-  })
-  .openapi('UpdateTodo');
-
-export const VersionConflictSchema = ErrorSchema.extend({ current: TodoSchema }).openapi('VersionConflict');
-
-export const ListIdParamSchema = z.object({
-  listId: z.uuid().openapi({ param: { name: 'listId', in: 'path' } }),
-});
-
-export const TodoIdParamSchema = ListIdParamSchema.extend(IdParamSchema.shape);
 
 export function toTodo(row: TodoRow): Todo {
   return {

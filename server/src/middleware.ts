@@ -1,6 +1,6 @@
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { z } from '@hono/zod-openapi';
+import { z } from 'zod';
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
 import { FetchError } from 'aws-jwt-verify/error';
 import type { Context, Hono, Env as HonoEnv, MiddlewareHandler } from 'hono';

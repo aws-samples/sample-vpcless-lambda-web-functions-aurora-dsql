@@ -55,7 +55,7 @@ function setup(respond: Responder, onConnect?: () => void, authSettings: AuthSet
   const request = (path: string, init: RequestInit = {}, token: string | null = 'valid-token') => {
     const headers = new Headers(init.headers);
     if (token) headers.set('Authorization', `Bearer ${token}`);
-    if (init.body) headers.set('Content-Type', 'application/json');
+    if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     return app.request(path, { ...init, headers });
   };
   return { request, executed };
@@ -83,7 +83,6 @@ describe('authentication', () => {
       [TODOS, 'POST'],
       [TODO, 'PATCH'],
       [TODO, 'DELETE'],
-      ['/api/openapi.json', 'GET'],
     ] as const) {
       expect((await request(path, { method }, null)).status).toBe(401);
     }
@@ -345,6 +344,13 @@ describe('todos', () => {
   it('rejects an invalid cursor with 400', async () => {
     const { request } = setup(() => []);
     expect((await request(`${TODOS}?cursor=not-a-cursor`)).status).toBe(400);
+  });
+
+  it('answers 415 for a body that is not JSON', async () => {
+    const { request, executed } = setup(() => []);
+    const response = await request(TODOS, { method: 'POST', body: 'title=x', headers: { 'Content-Type': 'text/plain' } });
+    expect(response.status).toBe(415);
+    expect(executed).toHaveLength(0);
   });
 
   it('answers 400 for an id that is not a UUID, and 413 in JSON for a body over 16 KiB', async () => {
