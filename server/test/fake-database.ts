@@ -13,7 +13,7 @@ import {
   PostgresQueryCompiler,
   type QueryResult,
 } from 'kysely';
-import { type DB, Database, guardConnect, type ListRow, type ListSummaryRow, type TodoRow } from '../src/db';
+import { Database, guardConnect, type ListRow, type ListSummaryRow, type TodoRow } from '../src/db';
 
 export interface FakeQuery {
   sql: string;
@@ -36,7 +36,7 @@ class FakeDriver implements Driver {
   async acquireConnection(): Promise<DatabaseConnection> {
     this.onConnect(); // throws to simulate a failure before any SQL is sent
     const run = async <R>(query: CompiledQuery): Promise<QueryResult<R>> => {
-      const recorded = { sql: query.sql, parameters: query.parameters };
+      const recorded = { sql: query.sql.replace(/\s+/g, ' ').trim(), parameters: query.parameters };
       this.executed.push(recorded);
       return { rows: (await this.respond(recorded)) as R[] };
     };
@@ -68,7 +68,7 @@ class FakeDriver implements Driver {
 export function fakeDatabase(respond: Responder, onConnect: () => void = () => {}, random: () => number = () => 0) {
   const executed: FakeQuery[] = [];
   const sleeps: number[] = [];
-  const kysely = new Kysely<DB>({
+  const kysely = new Kysely<unknown>({
     dialect: guardConnect({
       createAdapter: () => new PostgresAdapter(),
       createDriver: () => new FakeDriver(respond, executed, onConnect),

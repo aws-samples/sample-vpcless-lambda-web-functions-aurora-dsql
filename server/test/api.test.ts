@@ -65,9 +65,9 @@ const ID = todoRow().id;
 const TODOS = `/api/lists/${LIST_ID}/todos`;
 const TODO = `${TODOS}/${ID}`;
 const LIST = `/api/lists/${LIST_ID}`;
-const isUpdate = (q: FakeQuery) => q.sql.startsWith('update');
-const isSelect = (q: FakeQuery) => q.sql.startsWith('select');
-const isUserUpsert = (q: FakeQuery) => q.sql.startsWith('insert into "users"');
+const isUpdate = (q: FakeQuery) => q.sql.startsWith('UPDATE');
+const isSelect = (q: FakeQuery) => q.sql.startsWith('SELECT');
+const isUserUpsert = (q: FakeQuery) => q.sql.startsWith('INSERT INTO users ');
 
 describe('authentication', () => {
   it('rejects every /api/lists route without a valid bearer token', async () => {
@@ -190,7 +190,7 @@ describe('optimistic locking (If-Match / ETag)', () => {
   });
 
   it('deletes when the version matches', async () => {
-    const { request } = setup((q) => (q.sql.startsWith('delete') && q.parameters.includes(1) ? [{ id: ID }] : []));
+    const { request } = setup((q) => (q.sql.startsWith('DELETE') && q.parameters.includes(1) ? [{ id: ID }] : []));
     const response = await request(TODO, { method: 'DELETE', headers: { 'If-Match': '"1"' } });
     expect(response.status).toBe(204);
   });
@@ -272,7 +272,7 @@ describe('todos', () => {
     // The fake echoes the values the INSERT carried, so the response shows the
     // request reached the database with the title trimmed and the caller's sub.
     const { request, executed } = setup((q) => {
-      if (!q.sql.startsWith('insert into "todos"')) return [];
+      if (!q.sql.startsWith('INSERT INTO todos ')) return [];
       const [listId, title, updatedBy] = q.parameters as string[];
       expect(updatedBy).toBe('sub-alice');
       return [todoRow({ list_id: listId, title })];
@@ -287,7 +287,7 @@ describe('todos', () => {
 
   it('answers 404 when the list is gone: the foreign key on list_id rejects the INSERT', async () => {
     const { request } = setup((q) => {
-      if (q.sql.startsWith('insert into "todos"')) throw foreignKeyViolation();
+      if (q.sql.startsWith('INSERT INTO todos ')) throw foreignKeyViolation();
       return [];
     });
     const response = await request(TODOS, { method: 'POST', body: JSON.stringify({ title: 'Walk the dog' }) });
@@ -297,7 +297,7 @@ describe('todos', () => {
 
   it('answers 500 when another foreign key rejects the INSERT: only a missing list is 404', async () => {
     const { request } = setup((q) => {
-      if (q.sql.startsWith('insert into "todos"')) throw foreignKeyViolation('todos_updated_by_fkey');
+      if (q.sql.startsWith('INSERT INTO todos ')) throw foreignKeyViolation('todos_updated_by_fkey');
       return [];
     });
     const response = await request(TODOS, { method: 'POST', body: JSON.stringify({ title: 'Walk the dog' }) });
@@ -305,7 +305,7 @@ describe('todos', () => {
   });
 
   it('lists TODOs with the name of who changed each, and 404 for a missing list', async () => {
-    const { request } = setup((q) => (q.sql.includes('from "todos"') ? [todoRow({ updated_by_name: 'bob' })] : []));
+    const { request } = setup((q) => (q.sql.includes('FROM todos ') ? [todoRow({ updated_by_name: 'bob' })] : []));
     const page = (await (await request(TODOS)).json()) as { items: Array<{ updatedBy: string }> };
     expect(page.items[0]?.updatedBy).toBe('bob');
 
@@ -370,7 +370,7 @@ describe('lists', () => {
 
   it('creates a list, upserting the caller from the token and never from the body', async () => {
     const { request, executed } = setup((q) =>
-      q.sql.startsWith('insert into "lists"') ? [listRow({ name: q.parameters[0] as string })] : [],
+      q.sql.startsWith('INSERT INTO lists ') ? [listRow({ name: q.parameters[0] as string })] : [],
     );
     const response = await request('/api/lists', {
       method: 'POST',
@@ -386,8 +386,8 @@ describe('lists', () => {
   });
 
   describe('delete', () => {
-    const isTodoDelete = (q: FakeQuery) => q.sql.startsWith('delete from "todos"');
-    const isListDelete = (q: FakeQuery) => q.sql.startsWith('delete from "lists"');
+    const isTodoDelete = (q: FakeQuery) => q.sql.startsWith('DELETE FROM todos ');
+    const isListDelete = (q: FakeQuery) => q.sql.startsWith('DELETE FROM lists ');
     const ids = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `todo-${i}` }));
     const del = (request: ReturnType<typeof setup>['request']) => request(LIST, { method: 'DELETE' });
 

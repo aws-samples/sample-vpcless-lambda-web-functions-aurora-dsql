@@ -1,18 +1,7 @@
 import { z } from '@hono/zod-openapi';
-import { type Kysely, sql } from 'kysely';
+import { sql } from 'kysely';
 import type { Caller } from './middleware';
-import {
-  ConflictError,
-  type Database,
-  type DB,
-  isForeignKeyViolation,
-  type ListRow,
-  type ListSummaryRow,
-  type TodoRow,
-} from './db';
-
-const LIST_COLUMNS = ['id', 'name', 'created_by', 'created_at'] as const;
-const QUALIFIED_LIST_COLUMNS = LIST_COLUMNS.map((column) => `lists.${column}` as const);
+import { ConflictError, type Database, isForeignKeyViolation, type ListRow, type ListSummaryRow, type TodoRow } from './db';
 
 /** TODOs removed per statement: well under Aurora DSQL's 3,000 rows per transaction. */
 export const DELETE_BATCH_SIZE = 1_000;
@@ -21,35 +10,44 @@ export const DELETE_ATTEMPTS = 3;
 export class ListRepository {
   constructor(private readonly db: Database) {}
 
+  /** The first `limit` lists, then counts of only their TODOs. */
   summaries(limit: number): Promise<ListSummaryRow[]> {
-    return this.db.statement('idempotent', (k) =>
-      k
-        .selectFrom('lists')
-        .innerJoin('users', 'users.id', 'lists.created_by')
-        .leftJoin('todos', 'todos.list_id', 'lists.id')
-        .select(QUALIFIED_LIST_COLUMNS)
-        .select((eb) => [
-          'users.display_name as created_by_name',
-          // count is bigint, which pg returns as a string; integer comes back as a number.
-          eb.cast<number>(eb.fn.count('todos.id'), 'integer').as('total_count'),
-          eb.cast<number>(eb.fn.count('todos.id').filterWhere('todos.completed', '=', false), 'integer').as('open_count'),
-        ])
-        .groupBy([...QUALIFIED_LIST_COLUMNS, 'users.display_name'])
-        .orderBy('lists.created_at')
-        .orderBy('lists.id')
-        .limit(limit)
-        .execute(),
-    );
+    return this.db.statement('idempotent', async (k) => {
+      // count is bigint, which pg returns as a string; ::int comes back as a number.
+      const { rows } = await sql<ListSummaryRow>`
+        SELECT l.id, l.name, l.created_by, l.created_at, u.display_name AS created_by_name,
+               c.total_count, c.open_count
+        FROM (SELECT id, name, created_by, created_at FROM lists ORDER BY created_at, id LIMIT ${limit}) AS l
+        JOIN users AS u ON u.id = l.created_by
+        CROSS JOIN LATERAL (
+          SELECT count(*)::int AS total_count,
+                 (count(*) FILTER (WHERE NOT completed))::int AS open_count
+          FROM todos
+          WHERE list_id = l.id
+        ) AS c
+        ORDER BY l.created_at, l.id
+      `.execute(k);
+      return rows;
+    });
   }
 
   get(id: string): Promise<ListRow | undefined> {
-    return this.db.statement('idempotent', (k) => k.selectFrom('lists').select(LIST_COLUMNS).where('id', '=', id).executeTakeFirst());
+    return this.db.statement('idempotent', async (k) => {
+      const { rows } = await sql<ListRow>`
+        SELECT id, name, created_by, created_at FROM lists WHERE id = ${id}
+      `.execute(k);
+      return rows[0];
+    });
   }
 
   create(name: string, caller: Caller): Promise<ListRow> {
-    return this.db.statement('not-idempotent', (k) =>
-      k.insertInto('lists').values({ name, created_by: caller.sub }).returning(LIST_COLUMNS).executeTakeFirstOrThrow(),
-    );
+    return this.db.statement('not-idempotent', async (k) => {
+      const { rows } = await sql<ListRow>`
+        INSERT INTO lists (name, created_by) VALUES (${name}, ${caller.sub})
+        RETURNING id, name, created_by, created_at
+      `.execute(k);
+      return firstRow(rows);
+    });
   }
 
   /**
@@ -60,10 +58,10 @@ export class ListRepository {
     for (let attempt = 1; ; attempt++) {
       await this.deleteTodos(id);
       try {
-        const row = await this.db.statement('not-idempotent', (k) =>
-          k.deleteFrom('lists').where('id', '=', id).returning('id').executeTakeFirst(),
+        const { rows } = await this.db.statement('not-idempotent', (k) =>
+          sql<{ id: string }>`DELETE FROM lists WHERE id = ${id} RETURNING id`.execute(k),
         );
-        return { kind: row ? 'deleted' : 'not-found' };
+        return { kind: rows.length > 0 ? 'deleted' : 'not-found' };
       } catch (error) {
         if (!isForeignKeyViolation(error, 'todos_list_id_fkey')) throw error;
         if (attempt >= DELETE_ATTEMPTS) throw new ConflictError(error);
@@ -73,28 +71,17 @@ export class ListRepository {
 
   private async deleteTodos(listId: string): Promise<void> {
     for (;;) {
-      const rows = await this.db.statement('not-idempotent', (k) =>
-        k
-          .deleteFrom('todos')
-          .where('id', 'in', (eb) => eb.selectFrom('todos').select('id').where('list_id', '=', listId).limit(DELETE_BATCH_SIZE))
-          .returning('id')
-          .execute(),
+      const { rows } = await this.db.statement('not-idempotent', (k) =>
+        sql<{ id: string }>`
+          DELETE FROM todos
+          WHERE id IN (SELECT id FROM todos WHERE list_id = ${listId} LIMIT ${DELETE_BATCH_SIZE})
+          RETURNING id
+        `.execute(k),
       );
       if (rows.length < DELETE_BATCH_SIZE) return;
     }
   }
 }
-
-const TODO_COLUMNS = ['id', 'list_id', 'title', 'completed', 'version', 'created_at', 'updated_at'] as const;
-const QUALIFIED_TODO_COLUMNS = TODO_COLUMNS.map((column) => `todos.${column}` as const);
-
-const todosOf = (k: Kysely<DB>, listId: string) =>
-  k
-    .selectFrom('todos')
-    .innerJoin('users', 'users.id', 'todos.updated_by')
-    .select(QUALIFIED_TODO_COLUMNS)
-    .select('users.display_name as updated_by_name')
-    .where('todos.list_id', '=', listId);
 
 export interface PageAfter {
   createdAt: Date;
@@ -103,40 +90,62 @@ export interface PageAfter {
 
 type Miss = { kind: 'conflict'; current: TodoRow } | { kind: 'not-found' };
 
+type WrittenTodo = Omit<TodoRow, 'updated_by_name'>;
+
 export class TodoRepository {
   constructor(private readonly db: Database) {}
 
   list(listId: string, limit: number, after?: PageAfter): Promise<TodoRow[]> {
-    return this.db.statement('idempotent', (k) => {
-      let query = todosOf(k, listId);
-      if (after) {
-        // `created_at >=` looks redundant but is the Index Cond: Aurora DSQL uses the row-value comparison only as a
-        // Filter, so without it every page reads the index from its first entry.
-        query = query
-          .where('todos.created_at', '>=', after.createdAt)
-          .where(({ eb, refTuple, tuple }) =>
-            eb(refTuple('todos.created_at', 'todos.id'), '>', tuple(after.createdAt, after.id)),
-          );
-      }
-      return query.orderBy('todos.created_at').orderBy('todos.id').limit(limit).execute();
+    return this.db.statement('idempotent', async (k) => {
+      const { rows } = after
+        ? // `created_at >=` looks redundant but is the Index Cond: Aurora DSQL uses the row-value comparison only as a
+          // Filter, so without it every page reads the index from its first entry.
+          await sql<TodoRow>`
+            SELECT t.id, t.list_id, t.title, t.completed, t.version, t.created_at, t.updated_at,
+                   u.display_name AS updated_by_name
+            FROM todos AS t
+            JOIN users AS u ON u.id = t.updated_by
+            WHERE t.list_id = ${listId} AND t.created_at >= ${after.createdAt}
+              AND (t.created_at, t.id) > (${after.createdAt}, ${after.id})
+            ORDER BY t.created_at, t.id
+            LIMIT ${limit}
+          `.execute(k)
+        : await sql<TodoRow>`
+            SELECT t.id, t.list_id, t.title, t.completed, t.version, t.created_at, t.updated_at,
+                   u.display_name AS updated_by_name
+            FROM todos AS t
+            JOIN users AS u ON u.id = t.updated_by
+            WHERE t.list_id = ${listId}
+            ORDER BY t.created_at, t.id
+            LIMIT ${limit}
+          `.execute(k);
+      return rows;
     });
   }
 
   get(listId: string, id: string): Promise<TodoRow | undefined> {
-    return this.db.statement('idempotent', (k) => todosOf(k, listId).where('todos.id', '=', id).executeTakeFirst());
+    return this.db.statement('idempotent', async (k) => {
+      const { rows } = await sql<TodoRow>`
+        SELECT t.id, t.list_id, t.title, t.completed, t.version, t.created_at, t.updated_at,
+               u.display_name AS updated_by_name
+        FROM todos AS t
+        JOIN users AS u ON u.id = t.updated_by
+        WHERE t.list_id = ${listId} AND t.id = ${id}
+      `.execute(k);
+      return rows[0];
+    });
   }
 
   /** The foreign key `todos_list_id_fkey` (migrations/0003) is the list existence check, so a concurrent delete cannot slip past. */
   async create(listId: string, title: string, caller: Caller): Promise<TodoRow | undefined> {
     try {
-      const row = await this.db.statement('not-idempotent', (k) =>
-        k
-          .insertInto('todos')
-          .values({ list_id: listId, title, updated_by: caller.sub })
-          .returning(TODO_COLUMNS)
-          .executeTakeFirstOrThrow(),
+      const { rows } = await this.db.statement('not-idempotent', (k) =>
+        sql<WrittenTodo>`
+          INSERT INTO todos (list_id, title, updated_by) VALUES (${listId}, ${title}, ${caller.sub})
+          RETURNING id, list_id, title, completed, version, created_at, updated_at
+        `.execute(k),
       );
-      return { ...row, updated_by_name: caller.username };
+      return { ...firstRow(rows), updated_by_name: caller.username };
     } catch (error) {
       if (isForeignKeyViolation(error, 'todos_list_id_fkey')) return undefined;
       throw error;
@@ -150,36 +159,32 @@ export class TodoRepository {
     changes: { title?: string; completed?: boolean },
     caller: Caller,
   ): Promise<{ kind: 'changed'; row: TodoRow } | Miss> {
-    const row = await this.db.statement('not-idempotent', (k) =>
-      k
-        .updateTable('todos')
-        .set({
-          ...changes,
-          version: sql<number>`version + 1`,
-          updated_by: caller.sub,
-          updated_at: sql<Date>`now()`,
-        })
-        .where('list_id', '=', listId)
-        .where('id', '=', id)
-        .where('version', '=', expectedVersion)
-        .returning(TODO_COLUMNS)
-        .executeTakeFirst(),
+    // A field left out of the request is NULL here, and COALESCE keeps the stored value.
+    const { rows } = await this.db.statement('not-idempotent', (k) =>
+      sql<WrittenTodo>`
+        UPDATE todos
+        SET title = COALESCE(${changes.title ?? null}, title),
+            completed = COALESCE(${changes.completed ?? null}, completed),
+            version = version + 1,
+            updated_by = ${caller.sub},
+            updated_at = now()
+        WHERE list_id = ${listId} AND id = ${id} AND version = ${expectedVersion}
+        RETURNING id, list_id, title, completed, version, created_at, updated_at
+      `.execute(k),
     );
+    const row = rows[0];
     if (row) return { kind: 'changed', row: { ...row, updated_by_name: caller.username } };
     return this.explainMiss(listId, id);
   }
 
   async delete(listId: string, id: string, expectedVersion: number): Promise<{ kind: 'deleted' } | Miss> {
-    const row = await this.db.statement('not-idempotent', (k) =>
-      k
-        .deleteFrom('todos')
-        .where('list_id', '=', listId)
-        .where('id', '=', id)
-        .where('version', '=', expectedVersion)
-        .returning('id')
-        .executeTakeFirst(),
+    const { rows } = await this.db.statement('not-idempotent', (k) =>
+      sql<{ id: string }>`
+        DELETE FROM todos WHERE list_id = ${listId} AND id = ${id} AND version = ${expectedVersion}
+        RETURNING id
+      `.execute(k),
     );
-    if (row) return { kind: 'deleted' };
+    if (rows.length > 0) return { kind: 'deleted' };
     return this.explainMiss(listId, id);
   }
 
@@ -187,6 +192,12 @@ export class TodoRepository {
     const current = await this.get(listId, id);
     return current ? { kind: 'conflict', current } : { kind: 'not-found' };
   }
+}
+
+function firstRow<T>(rows: T[]): T {
+  const row = rows[0];
+  if (!row) throw new Error('INSERT ... RETURNING returned no row');
+  return row;
 }
 
 const CursorSchema = z.object({ t: z.iso.datetime(), id: z.uuid() });
@@ -216,18 +227,12 @@ export class UserRepository {
    */
   upsert(caller: Caller): Promise<void> {
     return this.db.statement('idempotent', async (k) => {
-      await k
-        .insertInto('users')
-        .columns(['id', 'display_name'])
-        .expression(
-          k
-            .selectNoFrom((eb) => [eb.val(caller.sub).as('id'), eb.val(caller.username).as('display_name')])
-            .where(({ not, exists, selectFrom, lit }) =>
-              not(exists(selectFrom('users').select(lit(1).as('one')).where('id', '=', caller.sub))),
-            ),
-        )
-        .onConflict((oc) => oc.column('id').doNothing())
-        .execute();
+      await sql`
+        INSERT INTO users (id, display_name)
+        SELECT ${caller.sub}, ${caller.username}
+        WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = ${caller.sub})
+        ON CONFLICT (id) DO NOTHING
+      `.execute(k);
     });
   }
 }

@@ -3,10 +3,8 @@ import {
   type DatabaseConnection,
   type Dialect,
   type Driver,
-  type Generated,
   Kysely,
   PostgresDialect,
-  type Selectable,
   type TransactionSettings,
 } from 'kysely';
 import { log } from './log';
@@ -34,7 +32,7 @@ export function createDatabase(settings: PoolSettings): Database {
     log('warn', 'idle database connection failed', { error: String(error) });
   });
 
-  return new Database(new Kysely<DB>({ dialect: guardConnect(new PostgresDialect({ pool })) }));
+  return new Database(new Kysely<unknown>({ dialect: guardConnect(new PostgresDialect({ pool })) }));
 }
 
 // Aurora DSQL has no lock waits: a concurrent change fails with 40001 at commit, so the caller must retry. A
@@ -80,7 +78,7 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
 
 export class Database {
   constructor(
-    private readonly kysely: Kysely<DB>,
+    private readonly kysely: Kysely<unknown>,
     private readonly options: RetryOptions = {},
   ) {}
 
@@ -89,7 +87,7 @@ export class Database {
   }
 
   /** `run` is called again on each retry, so it must be safe to run more than once. */
-  async statement<T>(rerun: Rerun, run: (db: Kysely<DB>) => Promise<T>): Promise<T> {
+  async statement<T>(rerun: Rerun, run: (db: Kysely<unknown>) => Promise<T>): Promise<T> {
     const sleep = this.options.sleep ?? defaultSleep;
     const random = this.options.random ?? Math.random;
     let conflictRetries = 0;
@@ -240,40 +238,24 @@ export function guardConnect(dialect: Dialect): Dialect {
   };
 }
 
-export interface UsersTable {
-  id: string;
-  display_name: string;
-  created_at: Generated<Date>;
-}
-
-export interface ListsTable {
-  id: Generated<string>;
-  name: string;
-  created_by: string;
-  created_at: Generated<Date>;
-}
-
-export interface TodosTable {
-  id: Generated<string>;
-  list_id: string;
-  title: string;
-  completed: Generated<boolean>;
-  version: Generated<number>;
-  updated_by: string;
-  created_at: Generated<Date>;
-  updated_at: Generated<Date>;
-}
-
 export const APP_ROLE = 'todo_app';
 
-export interface DB {
-  users: UsersTable;
-  lists: ListsTable;
-  todos: TodosTable;
+export interface ListRow {
+  id: string;
+  name: string;
+  created_by: string;
+  created_at: Date;
 }
-
-export type ListRow = Selectable<ListsTable>;
 
 export type ListSummaryRow = ListRow & { created_by_name: string; open_count: number; total_count: number };
 
-export type TodoRow = Omit<Selectable<TodosTable>, 'updated_by'> & { updated_by_name: string };
+export interface TodoRow {
+  id: string;
+  list_id: string;
+  title: string;
+  completed: boolean;
+  version: number;
+  updated_by_name: string;
+  created_at: Date;
+  updated_at: Date;
+}

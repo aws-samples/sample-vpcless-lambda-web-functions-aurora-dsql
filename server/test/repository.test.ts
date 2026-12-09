@@ -10,6 +10,6 @@ describe('TodoRepository.list', () => {
       id: '00000000-0000-4000-8000-000000000001',
     });
     // list_id = and created_at >= are the leading columns of todos_list_id_created_at_id_idx.
-    expect(executed.at(-1)?.sql).toMatch(/"todos"."list_id" = \$1 and "todos"."created_at" >= /);
+    expect(executed.at(-1)?.sql).toMatch(/t\.list_id = \$1 AND t\.created_at >= \$2/);
   });
 });
