@@ -55,7 +55,7 @@ function setup(respond: Responder, onConnect?: () => void, authSettings: AuthSet
   const request = (path: string, init: RequestInit = {}, token: string | null = 'valid-token') => {
     const headers = new Headers(init.headers);
     if (token) headers.set('Authorization', `Bearer ${token}`);
-    if (init.body) headers.set('Content-Type', 'application/json');
+    if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     return app.request(path, { ...init, headers });
   };
   return { request, executed };
@@ -65,9 +65,9 @@ const ID = todoRow().id;
 const TODOS = `/api/lists/${LIST_ID}/todos`;
 const TODO = `${TODOS}/${ID}`;
 const LIST = `/api/lists/${LIST_ID}`;
-const isUpdate = (q: FakeQuery) => q.sql.startsWith('update');
-const isSelect = (q: FakeQuery) => q.sql.startsWith('select');
-const isUserUpsert = (q: FakeQuery) => q.sql.startsWith('insert into "users"');
+const isUpdate = (q: FakeQuery) => q.sql.startsWith('UPDATE');
+const isSelect = (q: FakeQuery) => q.sql.startsWith('SELECT');
+const isUserUpsert = (q: FakeQuery) => q.sql.startsWith('INSERT INTO users ');
 
 describe('authentication', () => {
   it('rejects every /api/lists route without a valid bearer token', async () => {
@@ -83,7 +83,6 @@ describe('authentication', () => {
       [TODOS, 'POST'],
       [TODO, 'PATCH'],
       [TODO, 'DELETE'],
-      ['/api/openapi.json', 'GET'],
     ] as const) {
       expect((await request(path, { method }, null)).status).toBe(401);
     }
@@ -116,104 +115,51 @@ describe('authentication', () => {
   });
 });
 
-describe('optimistic locking (If-Match / ETag)', () => {
+describe('changing a TODO', () => {
   const body = JSON.stringify({ title: 'Buy oat milk', completed: false });
 
-  // parseIfMatch (server/src/app.ts) accepts only a single strong
-  // "<1..int4>"; anything else is 428 and never reaches the database.
-  it.each([
-    ['missing', undefined],
-    ['the wildcard *', '*'],
-    ['a weak ETag', 'W/"1"'],
-    ['several ETags', '"1", "2"'],
-    ['zero', '"0"'],
-    ['above the int4 max', '"2147483648"'],
-  ])('answers 428 when If-Match is %s, without touching the database', async (_label, ifMatch) => {
-    const { request, executed } = setup(() => []);
-    const headers: Record<string, string> = ifMatch === undefined ? {} : { 'If-Match': ifMatch };
-    const response = await request(TODO, { method: 'PATCH', body, headers });
-    expect(response.status).toBe(428);
-    expect(await response.json()).toMatchObject({ error: 'precondition_required' });
-    expect(executed).toHaveLength(0);
-  });
-
-  it('answers 428 without If-Match for DELETE', async () => {
-    const { request, executed } = setup(() => []);
-    expect((await request(TODO, { method: 'DELETE' })).status).toBe(428);
-    expect(executed).toHaveLength(0);
-  });
-
-  it('updates when the version matches and returns the new ETag', async () => {
-    // The fake returns a row only when the UPDATE carries the expected version,
-    // so this checks the If-Match behavior, not the compiled SQL string.
+  it('updates the TODO as the caller and returns it', async () => {
     const { request } = setup((q) =>
-      isUpdate(q) && q.parameters.includes(1) ? [todoRow({ title: 'Buy oat milk', version: 2 })] : [],
+      isUpdate(q) && q.parameters.includes('sub-alice') ? [todoRow({ title: 'Buy oat milk' })] : [],
     );
-    const response = await request(TODO, { method: 'PATCH', body, headers: { 'If-Match': '"1"' } });
+    const response = await request(TODO, { method: 'PATCH', body });
     expect(response.status).toBe(200);
-    expect(response.headers.get('ETag')).toBe('"2"');
-    expect(await response.json()).toMatchObject({ title: 'Buy oat milk', version: 2 });
-  });
-
-  it('answers 409 with the latest content when the version is stale, for PATCH and DELETE', async () => {
-    const latest = todoRow({ title: 'Buy soy milk', version: 3, updated_by_name: 'bob' });
-    const { request } = setup((q) => (isSelect(q) ? [latest] : []));
-    for (const init of [
-      { method: 'PATCH', body, headers: { 'If-Match': '"1"' } },
-      { method: 'DELETE', headers: { 'If-Match': '"1"' } },
-    ]) {
-      const response = await request(TODO, init);
-      expect(response.status).toBe(409);
-      expect(response.headers.get('ETag')).toBe('"3"');
-      expect(await response.json()).toMatchObject({
-        error: 'version_conflict',
-        current: { title: 'Buy soy milk', version: 3, updatedBy: 'bob' },
-      });
-    }
+    expect(await response.json()).toMatchObject({ title: 'Buy oat milk', updatedBy: 'alice' });
   });
 
   it('answers 404 when the row is gone', async () => {
     const { request } = setup(() => []);
-    const response = await request(TODO, { method: 'PATCH', body, headers: { 'If-Match': '"1"' } });
+    const response = await request(TODO, { method: 'PATCH', body });
     expect(response.status).toBe(404);
+    expect((await request(TODO, { method: 'DELETE' })).status).toBe(404);
   });
 
   it('answers 400 when the body changes nothing (neither title nor completed)', async () => {
     const { request, executed } = setup(() => []);
-    const response = await request(TODO, {
-      method: 'PATCH',
-      body: JSON.stringify({}),
-      headers: { 'If-Match': '"1"' },
-    });
+    const response = await request(TODO, { method: 'PATCH', body: JSON.stringify({}) });
     expect(response.status).toBe(400);
     expect(executed).toHaveLength(0);
   });
 
-  it('deletes when the version matches', async () => {
-    const { request } = setup((q) => (q.sql.startsWith('delete') && q.parameters.includes(1) ? [{ id: ID }] : []));
-    const response = await request(TODO, { method: 'DELETE', headers: { 'If-Match': '"1"' } });
+  it('deletes the TODO', async () => {
+    const { request } = setup((q) => (q.sql.startsWith('DELETE') && q.parameters.includes(ID) ? [{ id: ID }] : []));
+    const response = await request(TODO, { method: 'DELETE' });
     expect(response.status).toBe(204);
   });
 });
 
 describe('OCC through the API', () => {
-  it('answers 409 when two people save the same version: the retried UPDATE matches no row', async () => {
+  it('re-runs the UPDATE after an OCC conflict and saves the change', async () => {
     let updates = 0;
-    const current = todoRow({ completed: true, version: 2, updated_by_name: 'bob' });
     const { request } = setup((q) => {
-      if (isUpdate(q)) {
-        if (++updates === 1) throw conflict();
-        return []; // the retry hits version 2, not 1
-      }
-      return isSelect(q) ? [current] : [];
+      if (!isUpdate(q)) return [];
+      if (++updates === 1) throw conflict();
+      return [todoRow({ completed: true })];
     });
-    const response = await request(TODO, {
-      method: 'PATCH',
-      body: JSON.stringify({ completed: true }),
-      headers: { 'If-Match': '"1"' },
-    });
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: 'version_conflict', current: { version: 2 } });
+    const response = await request(TODO, { method: 'PATCH', body: JSON.stringify({ completed: true }) });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ completed: true });
+    expect(updates).toBe(2);
   });
 
   it('answers 409 when the retries do not settle', async () => {
@@ -224,7 +170,6 @@ describe('OCC through the API', () => {
     const response = await request(TODO, {
       method: 'PATCH',
       body: JSON.stringify({ completed: true }),
-      headers: { 'If-Match': '"1"' },
     });
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: 'conflict' });
@@ -238,7 +183,6 @@ describe('OCC through the API', () => {
     const response = await request(TODO, {
       method: 'PATCH',
       body: JSON.stringify({ completed: true }),
-      headers: { 'If-Match': '"1"' },
     });
     expect(response.status).toBe(503);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -272,14 +216,13 @@ describe('todos', () => {
     // The fake echoes the values the INSERT carried, so the response shows the
     // request reached the database with the title trimmed and the caller's sub.
     const { request, executed } = setup((q) => {
-      if (!q.sql.startsWith('insert into "todos"')) return [];
+      if (!q.sql.startsWith('INSERT INTO todos ')) return [];
       const [listId, title, updatedBy] = q.parameters as string[];
       expect(updatedBy).toBe('sub-alice');
       return [todoRow({ list_id: listId, title })];
     });
     const response = await request(TODOS, { method: 'POST', body: JSON.stringify({ title: '  Walk the dog ' }) });
     expect(response.status).toBe(201);
-    expect(response.headers.get('ETag')).toBe('"1"');
     expect(await response.json()).toMatchObject({ listId: LIST_ID, title: 'Walk the dog', updatedBy: 'alice' });
     // The users upsert runs first, so the foreign key on updated_by holds.
     expect(isUserUpsert(executed[0]!)).toBe(true);
@@ -287,7 +230,7 @@ describe('todos', () => {
 
   it('answers 404 when the list is gone: the foreign key on list_id rejects the INSERT', async () => {
     const { request } = setup((q) => {
-      if (q.sql.startsWith('insert into "todos"')) throw foreignKeyViolation();
+      if (q.sql.startsWith('INSERT INTO todos ')) throw foreignKeyViolation();
       return [];
     });
     const response = await request(TODOS, { method: 'POST', body: JSON.stringify({ title: 'Walk the dog' }) });
@@ -297,7 +240,7 @@ describe('todos', () => {
 
   it('answers 500 when another foreign key rejects the INSERT: only a missing list is 404', async () => {
     const { request } = setup((q) => {
-      if (q.sql.startsWith('insert into "todos"')) throw foreignKeyViolation('todos_updated_by_fkey');
+      if (q.sql.startsWith('INSERT INTO todos ')) throw foreignKeyViolation('todos_updated_by_fkey');
       return [];
     });
     const response = await request(TODOS, { method: 'POST', body: JSON.stringify({ title: 'Walk the dog' }) });
@@ -305,7 +248,7 @@ describe('todos', () => {
   });
 
   it('lists TODOs with the name of who changed each, and 404 for a missing list', async () => {
-    const { request } = setup((q) => (q.sql.includes('from "todos"') ? [todoRow({ updated_by_name: 'bob' })] : []));
+    const { request } = setup((q) => (q.sql.includes('FROM todos ') ? [todoRow({ updated_by_name: 'bob' })] : []));
     const page = (await (await request(TODOS)).json()) as { items: Array<{ updatedBy: string }> };
     expect(page.items[0]?.updatedBy).toBe('bob');
 
@@ -347,6 +290,13 @@ describe('todos', () => {
     expect((await request(`${TODOS}?cursor=not-a-cursor`)).status).toBe(400);
   });
 
+  it('answers 415 for a body that is not JSON', async () => {
+    const { request, executed } = setup(() => []);
+    const response = await request(TODOS, { method: 'POST', body: 'title=x', headers: { 'Content-Type': 'text/plain' } });
+    expect(response.status).toBe(415);
+    expect(executed).toHaveLength(0);
+  });
+
   it('answers 400 for an id that is not a UUID, and 413 in JSON for a body over 16 KiB', async () => {
     const { request, executed } = setup(() => []);
     expect((await request(`${TODOS}/not-a-uuid`, { method: 'DELETE' })).status).toBe(400);
@@ -370,7 +320,7 @@ describe('lists', () => {
 
   it('creates a list, upserting the caller from the token and never from the body', async () => {
     const { request, executed } = setup((q) =>
-      q.sql.startsWith('insert into "lists"') ? [listRow({ name: q.parameters[0] as string })] : [],
+      q.sql.startsWith('INSERT INTO lists ') ? [listRow({ name: q.parameters[0] as string })] : [],
     );
     const response = await request('/api/lists', {
       method: 'POST',
@@ -386,8 +336,8 @@ describe('lists', () => {
   });
 
   describe('delete', () => {
-    const isTodoDelete = (q: FakeQuery) => q.sql.startsWith('delete from "todos"');
-    const isListDelete = (q: FakeQuery) => q.sql.startsWith('delete from "lists"');
+    const isTodoDelete = (q: FakeQuery) => q.sql.startsWith('DELETE FROM todos ');
+    const isListDelete = (q: FakeQuery) => q.sql.startsWith('DELETE FROM lists ');
     const ids = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `todo-${i}` }));
     const del = (request: ReturnType<typeof setup>['request']) => request(LIST, { method: 'DELETE' });
 

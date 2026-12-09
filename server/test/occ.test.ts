@@ -1,12 +1,13 @@
+import { sql } from 'kysely';
 import { describe, expect, it, vi } from 'vitest';
 import { ConflictError, OutcomeUnknownError, UnavailableError } from '../src/db';
 import { conflict, fakeDatabase, pgError, staleSchema } from './fake-database';
 
 const selectOne = (db: ReturnType<typeof fakeDatabase>['database']) =>
-  db.statement('idempotent', (k) => k.selectFrom('todos').select('id').execute());
+  db.statement('idempotent', async (k) => (await sql`SELECT id FROM todos`.execute(k)).rows);
 
 const updateOne = (db: ReturnType<typeof fakeDatabase>['database']) =>
-  db.statement('not-idempotent', (k) => k.updateTable('todos').set({ title: 'x' }).execute());
+  db.statement('not-idempotent', (k) => sql`UPDATE todos SET title = ${'x'}`.execute(k));
 
 /** Responds with `errors` one by one, then with an empty result. */
 function failing(...errors: Error[]) {

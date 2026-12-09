@@ -1,13 +1,11 @@
 import { Alert, Button, Group, Modal, Stack, Text, TextInput } from '@mantine/core';
 import { type FormEvent, useCallback, useState } from 'react';
-import { failureKind, type VersionConflictError } from './api';
+import { failureKind } from './api';
 import { t } from './messages';
 import { BUTTON_PADDING } from './theme';
 
 interface RowChangeOptions<T> {
   initialMessage?: string | null;
-  /** The row's notice after a 409 that carries the latest version (TODOs only; lists have no version). */
-  conflictText?: string;
   goneText: string;
   replaceItem?: (item: T) => void;
   removeItem: (id: string) => void;
@@ -17,7 +15,7 @@ interface RowChangeOptions<T> {
 }
 
 export function useRowChange<T extends { id: string }>(options: RowChangeOptions<T>) {
-  const { conflictText, goneText, replaceItem, removeItem, onUnauthorized, onGone } = options;
+  const { goneText, replaceItem, removeItem, onUnauthorized, onGone } = options;
   const [notices, setNotices] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(options.initialMessage ?? null);
   const setNotice = (id: string, text: string | undefined) =>
@@ -36,7 +34,7 @@ export function useRowChange<T extends { id: string }>(options: RowChangeOptions
 
   /**
    * Runs a change on one row and updates the screen. Returns true when an open
-   * editor should close: the change was saved, or the row changed under it.
+   * editor should close: the change was saved, or the row is gone.
    */
   const run = async (id: string, change: () => Promise<T | void>): Promise<boolean> => {
     setNotice(id, undefined);
@@ -48,13 +46,6 @@ export function useRowChange<T extends { id: string }>(options: RowChangeOptions
       return true;
     } catch (error) {
       switch (failureKind(error)) {
-        case 'version-conflict': {
-          // Optimistic locking: do not retry; show the latest version and let the person decide again.
-          const current = (error as VersionConflictError).current as T;
-          replaceItem?.(current);
-          setNotice(current.id, conflictText);
-          return true;
-        }
         case 'gone':
           removeItem(id);
           setMessage(goneText);
