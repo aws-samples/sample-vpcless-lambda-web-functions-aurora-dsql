@@ -105,7 +105,6 @@ export function listRow(overrides: Partial<ListRow> = {}): ListRow {
   return {
     id: LIST_ID,
     name: 'Groceries',
-    created_by: 'sub-alice',
     created_at: new Date('2026-11-13T00:00:00.000Z'),
     ...overrides,
   };

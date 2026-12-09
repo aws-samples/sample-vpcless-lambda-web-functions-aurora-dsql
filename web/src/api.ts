@@ -1,6 +1,20 @@
-import type { List, ListSummaries, ListSummary, PublicConfig, Todo, TodoPage } from '../../server/src/schemas';
+import type { JSONParsed } from 'hono/utils/types';
+import type { ListRow, ListSummaryRow, TodoRow } from '../../server/src/db';
+import type { PublicConfig } from '../../server/src/middleware';
 
-export type { List, ListSummary, PublicConfig, Todo };
+export type { PublicConfig };
+// The API returns the database rows as they are; JSONParsed turns their Date columns into the ISO strings sent.
+export type List = JSONParsed<ListRow>;
+export type ListSummary = JSONParsed<ListSummaryRow>;
+export type Todo = JSONParsed<TodoRow>;
+interface ListSummaries {
+  items: ListSummary[];
+}
+interface TodoPage {
+  items: Todo[];
+  /** Pass as `cursor` to get the next page; null on the last page */
+  next_cursor: string | null;
+}
 
 export class ApiError extends Error {
   constructor(
@@ -63,11 +77,11 @@ export function createApi(accessToken: () => string | undefined) {
       return (await call(todos(listId), { method: 'POST', body: JSON.stringify({ title }) })).json() as Promise<Todo>;
     },
     async update(todo: Todo, changes: { title?: string; completed?: boolean }): Promise<Todo> {
-      const response = await call(`${todos(todo.listId)}/${todo.id}`, { method: 'PATCH', body: JSON.stringify(changes) });
+      const response = await call(`${todos(todo.list_id)}/${todo.id}`, { method: 'PATCH', body: JSON.stringify(changes) });
       return response.json() as Promise<Todo>;
     },
     async remove(todo: Todo): Promise<void> {
-      await call(`${todos(todo.listId)}/${todo.id}`, { method: 'DELETE' });
+      await call(`${todos(todo.list_id)}/${todo.id}`, { method: 'DELETE' });
     },
   };
 }

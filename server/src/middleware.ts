@@ -7,7 +7,6 @@ import type { Context, Hono, Env as HonoEnv, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import { log } from './log';
-import type { PublicConfig } from './schemas';
 
 export type Env = { Variables: { caller: Caller } };
 
@@ -86,14 +85,23 @@ interface TokenVerifier {
   verify(token: string): Promise<Caller>;
 }
 
+/** GET /api/config: what the SPA needs to sign in. */
+export interface PublicConfig {
+  region: string;
+  user_pool_id: string;
+  client_id: string;
+  /** Base URL of the Cognito managed login, for example https://<prefix>.auth.<region>.amazoncognito.com */
+  domain: string;
+}
+
 export interface AuthSettings {
   publicConfig(): Promise<PublicConfig>;
   verifier(): Promise<TokenVerifier>;
 }
 
 const StoredAuthConfigSchema = z.object({
-  userPoolId: z.string().min(1),
-  clientId: z.string().min(1),
+  user_pool_id: z.string().min(1),
+  client_id: z.string().min(1),
   domain: z.url(),
 });
 
@@ -107,9 +115,9 @@ export function ssmAuthSettings(parameterName: string, region: string): AuthSett
       const result = await ssm.send(new GetParameterCommand({ Name: parameterName }));
       const stored = StoredAuthConfigSchema.parse(JSON.parse(result.Parameter?.Value ?? 'null'));
       const jwt = CognitoJwtVerifier.create({
-        userPoolId: stored.userPoolId,
+        userPoolId: stored.user_pool_id,
         tokenUse: 'access',
-        clientId: stored.clientId,
+        clientId: stored.client_id,
       });
       const verifier: TokenVerifier = {
         async verify(token) {

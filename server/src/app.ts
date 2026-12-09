@@ -2,7 +2,7 @@ import { zValidator } from '@hono/zod-validator';
 import { type Context, Hono, type MiddlewareHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { ConflictError, OutcomeUnknownError, UnavailableError } from './db';
+import { ConflictError, type ListSummaryRow, OutcomeUnknownError, UnavailableError } from './db';
 import { log } from './log';
 import {
   type AuthSettings,
@@ -15,17 +15,6 @@ import {
   securityHeaders,
 } from './middleware';
 import { decodeCursor, encodeCursor, type ListRepository, type TodoRepository, type UserRepository } from './repository';
-import {
-  CreateTodoSchema,
-  IdParamSchema,
-  ListBodySchema,
-  ListIdParamSchema,
-  TodoIdParamSchema,
-  toList,
-  toListSummary,
-  toTodo,
-  UpdateTodoSchema,
-} from './schemas';
 
 export interface AppOptions {
   users: UserRepository;
@@ -45,10 +34,8 @@ const validate = <Target extends 'json' | 'param' | 'query', T extends z.ZodType
     if (!result.success) return badRequest(c, z.prettifyError(result.error));
   });
 
-const PageQuerySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
-  cursor: z.string().max(512).optional(),
-});
+/** Shared by create and update: 200 is the todos.title varchar(200) limit. */
+const Title = z.string().trim().min(1).max(200);
 
 const JSON_CONTENT_TYPE = /^application\/([a-z-.]+\+)?json(;\s*[a-zA-Z0-9-]+=([^;]+))*$/i;
 
@@ -84,46 +71,62 @@ export function createApp(options: AppOptions): Hono<Env> {
   app.get('/api/lists', async (c) => {
     // shortcut: the first MAX_PAGE_SIZE lists only, no paging; page like the TODOs if you expect more.
     const rows = await lists.summaries(MAX_PAGE_SIZE);
-    return c.json({ items: rows.map(toListSummary) }, 200);
+    return c.json({ items: rows }, 200);
   });
 
-  app.post('/api/lists', jsonOnly, validate('json', ListBodySchema), async (c) => {
+  app.post('/api/lists', jsonOnly, validate('json', z.object({ name: z.string().trim().min(1).max(100) })), async (c) => {
     const { name } = c.req.valid('json');
     const caller = c.get('caller');
     await users.upsert(caller);
-    const list = toList(await lists.create(name, caller));
-    return c.json({ ...list, createdBy: caller.username, openCount: 0, totalCount: 0 }, 201);
+    const list: ListSummaryRow = {
+      ...(await lists.create(name, caller)),
+      created_by_name: caller.username,
+      open_count: 0,
+      total_count: 0,
+    };
+    return c.json(list, 201);
   });
 
   // Deletes its TODOs in batches first, then the list (not atomic).
-  app.delete('/api/lists/:id', validate('param', IdParamSchema), async (c) => {
+  app.delete('/api/lists/:id', validate('param', z.object({ id: z.uuid() })), async (c) => {
     const result = await lists.delete(c.req.valid('param').id);
     if (result.kind === 'not-found') return notFound(c);
     return c.body(null, 204);
   });
 
-  app.get('/api/lists/:listId/todos', validate('param', ListIdParamSchema), validate('query', PageQuerySchema), async (c) => {
-    const { listId } = c.req.valid('param');
-    const { limit = DEFAULT_PAGE_SIZE, cursor } = c.req.valid('query');
-    const after = cursor === undefined ? undefined : decodeCursor(cursor);
-    if (cursor !== undefined && !after) {
-      return badRequest(c, 'The cursor is not valid.');
-    }
-    // One extra row tells whether there is a next page.
-    const rows = await todos.list(listId, limit + 1, after);
-    // No rows: an empty list, or no list at all (404).
-    if (rows.length === 0 && !(await lists.get(listId))) return notFound(c);
-    const page = rows.slice(0, limit);
-    const last = page.at(-1);
-    const nextCursor = rows.length > limit && last ? encodeCursor(last.created_at, last.id) : null;
-    return c.json({ items: page.map(toTodo), nextCursor }, 200);
-  });
+  app.get(
+    '/api/lists/:listId/todos',
+    validate('param', z.object({ listId: z.uuid() })),
+    validate(
+      'query',
+      z.object({
+        limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
+        cursor: z.string().max(512).optional(),
+      }),
+    ),
+    async (c) => {
+      const { listId } = c.req.valid('param');
+      const { limit = DEFAULT_PAGE_SIZE, cursor } = c.req.valid('query');
+      const after = cursor === undefined ? undefined : decodeCursor(cursor);
+      if (cursor !== undefined && !after) {
+        return badRequest(c, 'The cursor is not valid.');
+      }
+      // One extra row tells whether there is a next page.
+      const rows = await todos.list(listId, limit + 1, after);
+      // No rows: an empty list, or no list at all (404).
+      if (rows.length === 0 && !(await lists.get(listId))) return notFound(c);
+      const page = rows.slice(0, limit);
+      const last = page.at(-1);
+      const next_cursor = rows.length > limit && last ? encodeCursor(last.created_at, last.id) : null;
+      return c.json({ items: page, next_cursor }, 200);
+    },
+  );
 
   app.post(
     '/api/lists/:listId/todos',
-    validate('param', ListIdParamSchema),
+    validate('param', z.object({ listId: z.uuid() })),
     jsonOnly,
-    validate('json', CreateTodoSchema),
+    validate('json', z.object({ title: Title })),
     async (c) => {
       const { listId } = c.req.valid('param');
       const { title } = c.req.valid('json');
@@ -131,26 +134,33 @@ export function createApp(options: AppOptions): Hono<Env> {
       await users.upsert(caller);
       const row = await todos.create(listId, title, caller);
       if (!row) return notFound(c);
-      return c.json(toTodo(row), 201);
+      return c.json(row, 201);
     },
   );
 
   app.patch(
     '/api/lists/:listId/todos/:id',
-    validate('param', TodoIdParamSchema),
+    validate('param', z.object({ listId: z.uuid(), id: z.uuid() })),
     jsonOnly,
-    validate('json', UpdateTodoSchema),
+    validate(
+      'json',
+      z
+        .object({ title: Title.optional(), completed: z.boolean().optional() })
+        .refine((body) => body.title !== undefined || body.completed !== undefined, {
+          message: 'Send at least one of title or completed.',
+        }),
+    ),
     async (c) => {
       const { listId, id } = c.req.valid('param');
       const caller = c.get('caller');
       await users.upsert(caller);
       const row = await todos.update(listId, id, c.req.valid('json'), caller);
       if (!row) return notFound(c);
-      return c.json(toTodo(row), 200);
+      return c.json(row, 200);
     },
   );
 
-  app.delete('/api/lists/:listId/todos/:id', validate('param', TodoIdParamSchema), async (c) => {
+  app.delete('/api/lists/:listId/todos/:id', validate('param', z.object({ listId: z.uuid(), id: z.uuid() })), async (c) => {
     const { listId, id } = c.req.valid('param');
     const result = await todos.delete(listId, id);
     if (result.kind === 'not-found') return notFound(c);
