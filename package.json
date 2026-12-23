@@ -25,7 +25,7 @@
     "@mantine/core": "9.8.0",
     "@mantine/hooks": "9.8.0",
     "aws-jwt-verify": "5.2.1",
-    "hono": "4.13.18",
+    "hono": "4.13.28",
     "kysely": "0.29.9",
     "oidc-client-ts": "3.5.0",
     "pg": "8.23.1",
